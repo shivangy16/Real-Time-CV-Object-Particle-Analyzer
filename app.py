@@ -3,10 +3,12 @@ from pathlib import Path
 import cv2
 import numpy as np
 import pandas as pd
+import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 from plotly.subplots import make_subplots
 
+from src.benchmark import benchmark_image
 from src.metrics import compute_psd_summary, particles_to_dataframe
 from src.segmenter import segment_contours, segment_watershed
 from src.video_processor import stream_video
@@ -32,19 +34,29 @@ with st.sidebar:
     st.header("1. Input Mode")
     source = st.radio(
         "Choose input source",
-        ["Built-in Sample", "Upload Image", "Video / Webcam (Real-Time)"],
+        ["Built-in Sample", "Upload Image", "Video / Webcam (Real-Time)", "Benchmark Comparison"],
     )
 
     image_bgr = None
     video_source = None
+    bench_runs = 5
 
-    if source == "Built-in Sample":
+    if source in ("Built-in Sample", "Benchmark Comparison"):
         sample_name = st.selectbox("Select sample", list(SAMPLES.keys()))
         sample_path = SAMPLES[sample_name]
         if sample_path.exists():
             image_bgr = cv2.imread(str(sample_path))
         else:
             st.warning("Sample images not found. Run `python -m src.generate_samples`.")
+        if source == "Benchmark Comparison":
+            bench_runs = st.slider("Runs per engine (averaged)", min_value=3, max_value=20, value=10, step=1)
+            bench_upload = st.file_uploader(
+                "Or upload a custom image to benchmark",
+                type=["png", "jpg", "jpeg", "tif", "tiff"],
+            )
+            if bench_upload is not None:
+                file_bytes = np.asarray(bytearray(bench_upload.read()), dtype=np.uint8)
+                image_bgr = cv2.imdecode(file_bytes, cv2.IMREAD_COLOR)
     elif source == "Upload Image":
         uploaded = st.file_uploader("Upload PNG / JPG / TIF", type=["png", "jpg", "jpeg", "tif", "tiff"])
         if uploaded is not None:
@@ -76,13 +88,14 @@ with st.sidebar:
     blur_kernel = 5
     min_distance = 13
 
-    if seg_mode.startswith("YOLOv8-seg"):
-        yolo_conf = st.slider("Confidence Threshold", min_value=0.1, max_value=0.9, value=0.25, step=0.05)
-    else:
+    if seg_mode.startswith("YOLOv8-seg") or source == "Benchmark Comparison":
+        yolo_conf = st.slider("YOLO Confidence Threshold", min_value=0.1, max_value=0.9, value=0.25, step=0.05)
+
+    if not seg_mode.startswith("YOLOv8-seg") or source == "Benchmark Comparison":
         thresh_method = st.selectbox("Thresholding", ["otsu", "adaptive"])
         dark_objects = st.checkbox("Particles are darker than background", value=True)
         blur_kernel = st.slider("Gaussian Blur Kernel", min_value=1, max_value=15, value=5, step=2)
-        if seg_mode.startswith("Watershed"):
+        if seg_mode.startswith("Watershed") or source == "Benchmark Comparison":
             min_distance = st.slider("Watershed Min Peak Distance (px)", min_value=5, max_value=60, value=13, step=1)
 
     min_area = st.slider("Min Particle Area (px²)", min_value=20, max_value=2000, value=100, step=20)
@@ -93,6 +106,59 @@ with st.sidebar:
     um_per_px = None
     if use_microns:
         um_per_px = st.number_input("Scale (µm per pixel)", min_value=0.001, value=0.5, step=0.05, format="%.3f")
+
+# --- Benchmark Comparison Mode ---
+if source == "Benchmark Comparison":
+    st.subheader("Engine Benchmark Comparison (Contours vs. Watershed vs. YOLOv8-seg)")
+    if image_bgr is None:
+        st.info("Select a built-in sample or upload an image from the sidebar to benchmark.")
+        st.stop()
+
+    st.image(cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB), caption="Benchmark Input Image", width=480)
+    if st.button("Run Side-by-Side Benchmark", type="primary"):
+        with st.spinner(f"Running {bench_runs} iterations per engine (with GPU warm-up)..."):
+            df_bench = benchmark_image(
+                image_bgr,
+                runs=bench_runs,
+                min_area=float(min_area),
+                min_distance=min_distance,
+                conf=yolo_conf,
+                um_per_px=um_per_px,
+            )
+
+        st.dataframe(df_bench, width="stretch", hide_index=True)
+
+        c1, c2 = st.columns(2)
+        with c1:
+            fig_lat = px.bar(
+                df_bench,
+                x="Engine",
+                y="Avg Latency (ms)",
+                color="Engine",
+                title="Average Latency (ms) — Lower is Faster",
+                text="Avg Latency (ms)",
+            )
+            fig_lat.update_layout(showlegend=False, height=360)
+            st.plotly_chart(fig_lat, width="stretch")
+        with c2:
+            fig_fps = px.bar(
+                df_bench,
+                x="Engine",
+                y="FPS",
+                color="Engine",
+                title="Throughput (FPS) — Higher is Faster",
+                text="FPS",
+            )
+            fig_fps.update_layout(showlegend=False, height=360)
+            st.plotly_chart(fig_fps, width="stretch")
+
+        st.download_button(
+            "Download Benchmark CSV",
+            data=df_bench.to_csv(index=False).encode("utf-8"),
+            file_name="engine_benchmark_results.csv",
+            mime="text/csv",
+        )
+    st.stop()
 
 # --- Real-Time Video / Webcam Mode ---
 if source == "Video / Webcam (Real-Time)":
