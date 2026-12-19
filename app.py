@@ -1,4 +1,5 @@
 ﻿import tempfile
+import time
 from pathlib import Path
 import cv2
 import numpy as np
@@ -34,10 +35,17 @@ with st.sidebar:
     st.header("1. Input Mode")
     source = st.radio(
         "Choose input source",
-        ["Built-in Sample", "Upload Image", "Video / Webcam (Real-Time)", "Benchmark Comparison"],
+        [
+            "Built-in Sample",
+            "Upload Image",
+            "Batch Processing",
+            "Video / Webcam (Real-Time)",
+            "Benchmark Comparison",
+        ],
     )
 
     image_bgr = None
+    batch_files = None
     video_source = None
     bench_runs = 5
 
@@ -62,6 +70,12 @@ with st.sidebar:
         if uploaded is not None:
             file_bytes = np.asarray(bytearray(uploaded.read()), dtype=np.uint8)
             image_bgr = cv2.imdecode(file_bytes, cv2.IMREAD_COLOR)
+    elif source == "Batch Processing":
+        batch_files = st.file_uploader(
+            "Upload multiple PNG / JPG / TIF images",
+            type=["png", "jpg", "jpeg", "tif", "tiff"],
+            accept_multiple_files=True,
+        )
     else:
         video_type = st.radio("Video source", ["Upload Video File", "Live Webcam (Device 0)"])
         if video_type == "Upload Video File":
@@ -106,6 +120,116 @@ with st.sidebar:
     um_per_px = None
     if use_microns:
         um_per_px = st.number_input("Scale (µm per pixel)", min_value=0.001, value=0.5, step=0.05, format="%.3f")
+
+
+def _run_engine(img_bgr: np.ndarray):
+    if seg_mode.startswith("YOLOv8-seg"):
+        return segment_yolo(
+            img_bgr,
+            conf=yolo_conf,
+            min_area=float(min_area),
+            um_per_px=um_per_px,
+        )
+    if seg_mode.startswith("Watershed"):
+        annotated, particles, mask = segment_watershed(
+            img_bgr,
+            min_area=float(min_area),
+            min_distance=min_distance,
+            blur_kernel=blur_kernel,
+            method=thresh_method,
+            dark_objects=dark_objects,
+            um_per_px=um_per_px,
+        )
+        return annotated, particles, mask, None
+    annotated, particles, mask = segment_contours(
+        img_bgr,
+        min_area=float(min_area),
+        blur_kernel=blur_kernel,
+        method=thresh_method,
+        dark_objects=dark_objects,
+        um_per_px=um_per_px,
+    )
+    return annotated, particles, mask, None
+
+
+# --- Batch Processing Mode ---
+if source == "Batch Processing":
+    st.subheader("Batch Multi-Image Processing")
+    if not batch_files:
+        st.info("Upload two or more images from the sidebar to run batch analysis.")
+        st.stop()
+
+    st.write(f"**{len(batch_files)} image(s) queued** using `{seg_mode}`.")
+    if st.button("Run Batch Analysis", type="primary"):
+        progress = st.progress(0)
+        summary_rows = []
+        all_particle_dfs = []
+        previews = []
+
+        for i, f in enumerate(batch_files, start=1):
+            file_bytes = np.asarray(bytearray(f.read()), dtype=np.uint8)
+            img = cv2.imdecode(file_bytes, cv2.IMREAD_COLOR)
+            if img is None:
+                continue
+
+            t0 = time.perf_counter()
+            annotated, particles, _, _ = _run_engine(img)
+            latency_ms = (time.perf_counter() - t0) * 1000.0
+
+            summary = compute_psd_summary(particles, use_microns=use_microns)
+            unit = summary["unit"]
+            summary_rows.append({
+                "file": f.name,
+                "count": summary["count"],
+                f"d10 ({unit})": summary["d10"],
+                f"d50 ({unit})": summary["d50"],
+                f"d90 ({unit})": summary["d90"],
+                "span": summary["span"],
+                "latency_ms": round(latency_ms, 2),
+            })
+
+            if particles:
+                df_p = particles_to_dataframe(particles)
+                df_p.insert(0, "source_file", f.name)
+                all_particle_dfs.append(df_p)
+
+            previews.append((f.name, annotated, summary["count"]))
+            progress.progress(i / len(batch_files))
+
+        df_summary = pd.DataFrame(summary_rows)
+        st.success(f"Completed batch analysis on {len(df_summary)} image(s).")
+        st.subheader("Batch Summary Table")
+        st.dataframe(df_summary, width="stretch", hide_index=True)
+
+        c1, c2 = st.columns(2)
+        with c1:
+            st.download_button(
+                "Download Batch Summary CSV",
+                data=df_summary.to_csv(index=False).encode("utf-8"),
+                file_name="batch_summary.csv",
+                mime="text/csv",
+            )
+        if all_particle_dfs:
+            df_all = pd.concat(all_particle_dfs, ignore_index=True)
+            with c2:
+                st.download_button(
+                    "Download All Particles CSV",
+                    data=df_all.to_csv(index=False).encode("utf-8"),
+                    file_name="batch_all_particles.csv",
+                    mime="text/csv",
+                )
+
+        if previews:
+            st.subheader("Annotated Previews (First 6)")
+            cols = st.columns(3)
+            for idx, (name, ann, cnt) in enumerate(previews[:6]):
+                with cols[idx % 3]:
+                    st.image(
+                        cv2.cvtColor(ann, cv2.COLOR_BGR2RGB),
+                        caption=f"{name} — {cnt} detected",
+                        width="stretch",
+                    )
+    st.stop()
 
 # --- Benchmark Comparison Mode ---
 if source == "Benchmark Comparison":
@@ -231,33 +355,7 @@ if image_bgr is None:
     st.info("Select a built-in sample or upload an image from the sidebar to begin.")
     st.stop()
 
-device_badge = None
-if seg_mode.startswith("YOLOv8-seg"):
-    annotated, particles, mask, device_badge = segment_yolo(
-        image_bgr,
-        conf=yolo_conf,
-        min_area=float(min_area),
-        um_per_px=um_per_px,
-    )
-elif seg_mode.startswith("Watershed"):
-    annotated, particles, mask = segment_watershed(
-        image_bgr,
-        min_area=float(min_area),
-        min_distance=min_distance,
-        blur_kernel=blur_kernel,
-        method=thresh_method,
-        dark_objects=dark_objects,
-        um_per_px=um_per_px,
-    )
-else:
-    annotated, particles, mask = segment_contours(
-        image_bgr,
-        min_area=float(min_area),
-        blur_kernel=blur_kernel,
-        method=thresh_method,
-        dark_objects=dark_objects,
-        um_per_px=um_per_px,
-    )
+annotated, particles, mask, device_badge = _run_engine(image_bgr)
 
 if device_badge:
     st.caption(f"⚡ Active Inference Device: **{device_badge}**")
