@@ -10,6 +10,7 @@ from plotly.subplots import make_subplots
 from src.metrics import compute_psd_summary, particles_to_dataframe
 from src.segmenter import segment_contours, segment_watershed
 from src.video_processor import stream_video
+from src.yolo_segmenter import segment_yolo
 
 st.set_page_config(
     page_title="Real-Time CV Particle Size Analyzer",
@@ -18,7 +19,7 @@ st.set_page_config(
 )
 
 st.title("🔬 Real-Time CV Object & Particle Size Analyzer")
-st.caption("Modular OpenCV & Watershed segmentation pipeline with calibrated PSD analytics & live video streaming.")
+st.caption("Modular OpenCV, Watershed & GPU-accelerated YOLOv8-seg pipeline with calibrated PSD analytics.")
 
 SAMPLE_DIR = Path("data/raw")
 SAMPLES = {
@@ -64,14 +65,27 @@ with st.sidebar:
 
     st.divider()
     st.header("2. Segmentation")
-    seg_mode = st.selectbox("Algorithm", ["Watershed (Overlapping)", "Contours (Separated)"])
-    thresh_method = st.selectbox("Thresholding", ["otsu", "adaptive"])
-    dark_objects = st.checkbox("Particles are darker than background", value=True)
-    blur_kernel = st.slider("Gaussian Blur Kernel", min_value=1, max_value=15, value=5, step=2)
-    min_area = st.slider("Min Particle Area (px²)", min_value=20, max_value=2000, value=100, step=20)
+    seg_mode = st.selectbox(
+        "Algorithm",
+        ["Watershed (Overlapping)", "Contours (Separated)", "YOLOv8-seg (GPU Deep Learning)"],
+    )
+
+    yolo_conf = 0.25
+    thresh_method = "otsu"
+    dark_objects = True
+    blur_kernel = 5
     min_distance = 13
-    if seg_mode.startswith("Watershed"):
-        min_distance = st.slider("Watershed Min Peak Distance (px)", min_value=5, max_value=60, value=13, step=1)
+
+    if seg_mode.startswith("YOLOv8-seg"):
+        yolo_conf = st.slider("Confidence Threshold", min_value=0.1, max_value=0.9, value=0.25, step=0.05)
+    else:
+        thresh_method = st.selectbox("Thresholding", ["otsu", "adaptive"])
+        dark_objects = st.checkbox("Particles are darker than background", value=True)
+        blur_kernel = st.slider("Gaussian Blur Kernel", min_value=1, max_value=15, value=5, step=2)
+        if seg_mode.startswith("Watershed"):
+            min_distance = st.slider("Watershed Min Peak Distance (px)", min_value=5, max_value=60, value=13, step=1)
+
+    min_area = st.slider("Min Particle Area (px²)", min_value=20, max_value=2000, value=100, step=20)
 
     st.divider()
     st.header("3. Scale Calibration")
@@ -108,6 +122,7 @@ if source == "Video / Webcam (Real-Time)":
                 method=thresh_method,
                 dark_objects=dark_objects,
                 um_per_px=um_per_px,
+                conf=yolo_conf,
                 max_frames=max_frames,
             ):
                 unit = summary["unit"]
@@ -150,7 +165,15 @@ if image_bgr is None:
     st.info("Select a built-in sample or upload an image from the sidebar to begin.")
     st.stop()
 
-if seg_mode.startswith("Watershed"):
+device_badge = None
+if seg_mode.startswith("YOLOv8-seg"):
+    annotated, particles, mask, device_badge = segment_yolo(
+        image_bgr,
+        conf=yolo_conf,
+        min_area=float(min_area),
+        um_per_px=um_per_px,
+    )
+elif seg_mode.startswith("Watershed"):
     annotated, particles, mask = segment_watershed(
         image_bgr,
         min_area=float(min_area),
@@ -170,6 +193,9 @@ else:
         um_per_px=um_per_px,
     )
 
+if device_badge:
+    st.caption(f"⚡ Active Inference Device: **{device_badge}**")
+
 summary = compute_psd_summary(particles, use_microns=use_microns)
 unit = summary["unit"]
 
@@ -180,7 +206,7 @@ k3.metric(f"D50 Median ({unit})", summary["d50"])
 k4.metric(f"D90 ({unit})", summary["d90"])
 k5.metric("Span (D90-D10)/D50", summary["span"])
 
-tab_overlay, tab_mask = st.tabs(["Original vs. Segmented", "Binary Preprocessing Mask"])
+tab_overlay, tab_mask = st.tabs(["Original vs. Segmented", "Binary Segmentation Mask"])
 with tab_overlay:
     col1, col2 = st.columns(2)
     with col1:
@@ -192,7 +218,7 @@ with tab_overlay:
             width="stretch",
         )
 with tab_mask:
-    st.image(mask, caption="Thresholded & Cleaned Binary Mask", width="stretch")
+    st.image(mask, caption="Binary Segmentation Mask", width="stretch")
 
 if particles:
     df = particles_to_dataframe(particles)
@@ -230,4 +256,4 @@ if particles:
         mime="text/csv",
     )
 else:
-    st.warning("No particles detected. Try adjusting the thresholding method, blur kernel, or minimum area.")
+    st.warning("No objects detected. Try lowering the confidence threshold (YOLO) or adjusting thresholding/min area.")

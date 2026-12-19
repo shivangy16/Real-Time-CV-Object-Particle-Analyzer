@@ -5,6 +5,7 @@ import numpy as np
 
 from src.metrics import compute_psd_summary
 from src.segmenter import segment_contours, segment_watershed
+from src.yolo_segmenter import segment_yolo
 
 
 def process_frame(
@@ -16,9 +17,17 @@ def process_frame(
     method: str = "otsu",
     dark_objects: bool = True,
     um_per_px: float | None = None,
+    conf: float = 0.25,
 ) -> tuple[np.ndarray, dict, list[dict]]:
     """Run segmentation on a single frame and return annotated image, summary, and particles."""
-    if seg_mode.startswith("Watershed"):
+    if seg_mode.startswith("YOLOv8-seg"):
+        annotated, particles, _, _ = segment_yolo(
+            frame_bgr,
+            conf=conf,
+            min_area=min_area,
+            um_per_px=um_per_px,
+        )
+    elif seg_mode.startswith("Watershed"):
         annotated, particles, _ = segment_watershed(
             frame_bgr,
             min_area=min_area,
@@ -52,6 +61,7 @@ def stream_video(
     method: str = "otsu",
     dark_objects: bool = True,
     um_per_px: float | None = None,
+    conf: float = 0.25,
     max_frames: int = 300,
 ) -> Iterator[tuple[int, np.ndarray, dict, float]]:
     """Yield (frame_index, annotated_bgr, psd_summary, fps) from a video file or webcam."""
@@ -76,6 +86,7 @@ def stream_video(
                 method=method,
                 dark_objects=dark_objects,
                 um_per_px=um_per_px,
+                conf=conf,
             )
 
             dt = time.perf_counter() - t0
