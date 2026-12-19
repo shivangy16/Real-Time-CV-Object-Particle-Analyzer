@@ -65,7 +65,7 @@ def segment_contours(
 def segment_watershed(
     image_bgr: np.ndarray,
     min_area: float = 100.0,
-    min_distance: int = 20,
+    min_distance: int = 13,
     blur_kernel: int = 5,
     method: str = "otsu",
     dark_objects: bool = True,
@@ -79,13 +79,14 @@ def segment_watershed(
         dark_objects=dark_objects,
     )
     distance = ndi.distance_transform_edt(mask)
-    coords = peak_local_max(distance, min_distance=min_distance, labels=mask)
+    distance_smooth = ndi.gaussian_filter(distance, sigma=1.0)
+    coords = peak_local_max(distance_smooth, min_distance=min_distance, labels=mask)
 
     local_max_mask = np.zeros(distance.shape, dtype=bool)
     if len(coords) > 0:
         local_max_mask[tuple(coords.T)] = True
     markers, _ = ndi.label(local_max_mask)
-    labels = watershed(-distance, markers, mask=mask)
+    labels = watershed(-distance_smooth, markers, mask=mask)
 
     annotated = image_bgr.copy()
     rng = np.random.default_rng(123)
@@ -119,7 +120,7 @@ def main() -> None:
 
     img = cv2.imread(str(overlap_path))
     _, c_particles, _ = segment_contours(img)
-    w_annotated, w_particles, _ = segment_watershed(img, min_distance=20)
+    w_annotated, w_particles, _ = segment_watershed(img, min_distance=13)
 
     out_dir = Path("data/outputs")
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -130,7 +131,6 @@ def main() -> None:
     print(f"Watershed detected: {len(w_particles)} individual particles")
     print(f"PSD Summary (px): D10={summary['d10']}, D50={summary['d50']}, D90={summary['d90']}, Span={summary['span']}")
     print(f"Mean Circularity: {summary['mean_circularity']}")
-    print(f"Saved annotated image to {(out_dir / 'overlapping_watershed.png').resolve()}")
 
 
 if __name__ == "__main__":
