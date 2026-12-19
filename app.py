@@ -1,4 +1,5 @@
-﻿from pathlib import Path
+﻿import tempfile
+from pathlib import Path
 import cv2
 import numpy as np
 import pandas as pd
@@ -8,6 +9,7 @@ from plotly.subplots import make_subplots
 
 from src.metrics import compute_psd_summary, particles_to_dataframe
 from src.segmenter import segment_contours, segment_watershed
+from src.video_processor import stream_video
 
 st.set_page_config(
     page_title="Real-Time CV Particle Size Analyzer",
@@ -16,7 +18,7 @@ st.set_page_config(
 )
 
 st.title("🔬 Real-Time CV Object & Particle Size Analyzer")
-st.caption("Modular OpenCV & Watershed segmentation pipeline with calibrated PSD analytics.")
+st.caption("Modular OpenCV & Watershed segmentation pipeline with calibrated PSD analytics & live video streaming.")
 
 SAMPLE_DIR = Path("data/raw")
 SAMPLES = {
@@ -26,9 +28,14 @@ SAMPLES = {
 }
 
 with st.sidebar:
-    st.header("1. Input Image")
-    source = st.radio("Choose input source", ["Built-in Sample", "Upload Image"])
+    st.header("1. Input Mode")
+    source = st.radio(
+        "Choose input source",
+        ["Built-in Sample", "Upload Image", "Video / Webcam (Real-Time)"],
+    )
+
     image_bgr = None
+    video_source = None
 
     if source == "Built-in Sample":
         sample_name = st.selectbox("Select sample", list(SAMPLES.keys()))
@@ -37,11 +44,23 @@ with st.sidebar:
             image_bgr = cv2.imread(str(sample_path))
         else:
             st.warning("Sample images not found. Run `python -m src.generate_samples`.")
-    else:
+    elif source == "Upload Image":
         uploaded = st.file_uploader("Upload PNG / JPG / TIF", type=["png", "jpg", "jpeg", "tif", "tiff"])
         if uploaded is not None:
             file_bytes = np.asarray(bytearray(uploaded.read()), dtype=np.uint8)
             image_bgr = cv2.imdecode(file_bytes, cv2.IMREAD_COLOR)
+    else:
+        video_type = st.radio("Video source", ["Upload Video File", "Live Webcam (Device 0)"])
+        if video_type == "Upload Video File":
+            vid_file = st.file_uploader("Upload MP4 / AVI / MOV", type=["mp4", "avi", "mov"])
+            if vid_file is not None:
+                tmp = tempfile.NamedTemporaryFile(delete=False, suffix=Path(vid_file.name).suffix)
+                tmp.write(vid_file.read())
+                tmp.flush()
+                video_source = tmp.name
+        else:
+            video_source = 0
+        max_frames = st.slider("Max frames to process", min_value=50, max_value=1000, value=250, step=50)
 
     st.divider()
     st.header("2. Segmentation")
@@ -50,9 +69,9 @@ with st.sidebar:
     dark_objects = st.checkbox("Particles are darker than background", value=True)
     blur_kernel = st.slider("Gaussian Blur Kernel", min_value=1, max_value=15, value=5, step=2)
     min_area = st.slider("Min Particle Area (px²)", min_value=20, max_value=2000, value=100, step=20)
-    min_distance = 20
+    min_distance = 13
     if seg_mode.startswith("Watershed"):
-        min_distance = st.slider("Watershed Min Peak Distance (px)", min_value=5, max_value=60, value=18, step=1)
+        min_distance = st.slider("Watershed Min Peak Distance (px)", min_value=5, max_value=60, value=13, step=1)
 
     st.divider()
     st.header("3. Scale Calibration")
@@ -61,6 +80,72 @@ with st.sidebar:
     if use_microns:
         um_per_px = st.number_input("Scale (µm per pixel)", min_value=0.001, value=0.5, step=0.05, format="%.3f")
 
+# --- Real-Time Video / Webcam Mode ---
+if source == "Video / Webcam (Real-Time)":
+    st.subheader("Real-Time Video / Webcam Analysis")
+    if video_source is None:
+        st.info("Upload a video file or select Live Webcam (Device 0) from the sidebar.")
+        st.stop()
+
+    start_btn = st.button("Start Real-Time Analysis", type="primary")
+    if start_btn:
+        k1, k2, k3, k4 = st.columns(4)
+        m_fps = k1.empty()
+        m_count = k2.empty()
+        m_d50 = k3.empty()
+        m_frame = k4.empty()
+
+        frame_slot = st.empty()
+        history = []
+
+        try:
+            for idx, annotated, summary, fps in stream_video(
+                source=video_source,
+                seg_mode=seg_mode,
+                min_area=float(min_area),
+                min_distance=min_distance,
+                blur_kernel=blur_kernel,
+                method=thresh_method,
+                dark_objects=dark_objects,
+                um_per_px=um_per_px,
+                max_frames=max_frames,
+            ):
+                unit = summary["unit"]
+                m_fps.metric("Live FPS", f"{fps:.1f}")
+                m_count.metric("Particle Count", summary["count"])
+                m_d50.metric(f"D50 Median ({unit})", summary["d50"])
+                m_frame.metric("Frame #", idx)
+
+                frame_slot.image(
+                    cv2.cvtColor(annotated, cv2.COLOR_BGR2RGB),
+                    width="stretch",
+                )
+                history.append({
+                    "frame": idx,
+                    "fps": round(fps, 2),
+                    "count": summary["count"],
+                    "d10": summary["d10"],
+                    "d50": summary["d50"],
+                    "d90": summary["d90"],
+                    "span": summary["span"],
+                    "unit": unit,
+                })
+        except RuntimeError as exc:
+            st.error(str(exc))
+
+        if history:
+            df_hist = pd.DataFrame(history)
+            st.success(f"Processed {len(df_hist)} frames (avg FPS: {df_hist['fps'].mean():.1f}).")
+            st.dataframe(df_hist, width="stretch", hide_index=True)
+            st.download_button(
+                "Download Video Frame Metrics CSV",
+                data=df_hist.to_csv(index=False).encode("utf-8"),
+                file_name="video_particle_metrics.csv",
+                mime="text/csv",
+            )
+    st.stop()
+
+# --- Static Image Mode ---
 if image_bgr is None:
     st.info("Select a built-in sample or upload an image from the sidebar to begin.")
     st.stop()
@@ -88,7 +173,6 @@ else:
 summary = compute_psd_summary(particles, use_microns=use_microns)
 unit = summary["unit"]
 
-# KPI Metrics Row
 k1, k2, k3, k4, k5 = st.columns(5)
 k1.metric("Particle Count", summary["count"])
 k2.metric(f"D10 ({unit})", summary["d10"])
@@ -96,22 +180,20 @@ k3.metric(f"D50 Median ({unit})", summary["d50"])
 k4.metric(f"D90 ({unit})", summary["d90"])
 k5.metric("Span (D90-D10)/D50", summary["span"])
 
-# Visual Comparison Tabs
 tab_overlay, tab_mask = st.tabs(["Original vs. Segmented", "Binary Preprocessing Mask"])
 with tab_overlay:
     col1, col2 = st.columns(2)
     with col1:
-        st.image(cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB), caption="Original Image", width='stretch')
+        st.image(cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB), caption="Original Image", width="stretch")
     with col2:
         st.image(
             cv2.cvtColor(annotated, cv2.COLOR_BGR2RGB),
             caption=f"{seg_mode} — {summary['count']} detected",
-            width='stretch',
+            width="stretch",
         )
 with tab_mask:
-    st.image(mask, caption="Thresholded & Cleaned Binary Mask", width='stretch')
+    st.image(mask, caption="Thresholded & Cleaned Binary Mask", width="stretch")
 
-# Particle Size Distribution Plot
 if particles:
     df = particles_to_dataframe(particles)
     diam_col = "eq_diameter_um" if use_microns else "eq_diameter_px"
@@ -135,10 +217,10 @@ if particles:
         height=400,
         margin=dict(l=20, r=20, t=50, b=20),
     )
-    st.plotly_chart(fig, width='stretch')
+    st.plotly_chart(fig, width="stretch")
 
     st.subheader("Per-Particle Measurements")
-    st.dataframe(df, width='stretch', hide_index=True)
+    st.dataframe(df, width="stretch", hide_index=True)
 
     csv_bytes = df.to_csv(index=False).encode("utf-8")
     st.download_button(
