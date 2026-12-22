@@ -8,3 +8,11 @@ data/raw/
 data/outputs/
 .env
 .streamlit/secrets.toml
+
+runs/
+
+data/yolo_dataset/
+
+project_dump.txt
+
+*.cache

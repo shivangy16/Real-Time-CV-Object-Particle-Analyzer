@@ -15,20 +15,28 @@ def _get_device() -> str:
         return "cpu"
 
 
-def _load_model(model_name: str = "yolov8n-seg.pt", device: str | None = None):
+CUSTOM_MODEL_PATH = Path("models/particle_yolov8n_seg.pt")
+
+
+def resolve_default_model() -> str:
+    return str(CUSTOM_MODEL_PATH) if CUSTOM_MODEL_PATH.exists() else "yolov8n-seg.pt"
+
+
+def _load_model(model_name: str | None = None, device: str | None = None):
     from ultralytics import YOLO
 
+    chosen = model_name or resolve_default_model()
     target_device = device or _get_device()
-    key = (model_name, target_device)
+    key = (chosen, target_device)
     if key not in _MODEL_CACHE:
-        model = YOLO(model_name)
+        model = YOLO(chosen)
         _MODEL_CACHE[key] = model
     return _MODEL_CACHE[key], target_device
 
 
 def segment_yolo(
     image_bgr: np.ndarray,
-    model_name: str = "yolov8n-seg.pt",
+    model_name: str | None = None,
     conf: float = 0.25,
     min_area: float = 100.0,
     um_per_px: float | None = None,
@@ -113,3 +121,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+

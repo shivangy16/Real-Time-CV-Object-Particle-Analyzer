@@ -293,11 +293,12 @@ if source == "Video / Webcam (Real-Time)":
 
     start_btn = st.button("Start Real-Time Analysis", type="primary")
     if start_btn:
-        k1, k2, k3, k4 = st.columns(4)
+        k1, k2, k3, k4, k5 = st.columns(5)
         m_fps = k1.empty()
         m_count = k2.empty()
-        m_d50 = k3.empty()
-        m_frame = k4.empty()
+        m_unique = k3.empty()
+        m_d50 = k4.empty()
+        m_frame = k5.empty()
 
         frame_slot = st.empty()
         history = []
@@ -317,7 +318,8 @@ if source == "Video / Webcam (Real-Time)":
             ):
                 unit = summary["unit"]
                 m_fps.metric("Live FPS", f"{fps:.1f}")
-                m_count.metric("Particle Count", summary["count"])
+                m_count.metric("In-Frame Count", summary["count"])
+                m_unique.metric("Unique Tracked", summary.get("unique_count", summary["count"]))
                 m_d50.metric(f"D50 Median ({unit})", summary["d50"])
                 m_frame.metric("Frame #", idx)
 
@@ -329,6 +331,7 @@ if source == "Video / Webcam (Real-Time)":
                     "frame": idx,
                     "fps": round(fps, 2),
                     "count": summary["count"],
+                    "unique_count": summary.get("unique_count", summary["count"]),
                     "d10": summary["d10"],
                     "d50": summary["d50"],
                     "d90": summary["d90"],
@@ -421,3 +424,4 @@ if particles:
     )
 else:
     st.warning("No objects detected. Try lowering the confidence threshold (YOLO) or adjusting thresholding/min area.")
+

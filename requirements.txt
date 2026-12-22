@@ -6,3 +6,4 @@ streamlit
 pillow
 scikit-image
 scipy
+ultralytics

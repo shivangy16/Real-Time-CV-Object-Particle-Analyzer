@@ -5,6 +5,7 @@ import numpy as np
 
 from src.metrics import compute_psd_summary
 from src.segmenter import segment_contours, segment_watershed
+from src.tracker import CentroidTracker
 from src.yolo_segmenter import segment_yolo
 
 
@@ -52,6 +53,29 @@ def process_frame(
     return annotated, summary, particles
 
 
+def _draw_tracks(annotated: np.ndarray, tracker: CentroidTracker) -> None:
+    """Draw motion trails and persistent track IDs onto the annotated frame."""
+    for tid, tr in tracker.tracks.items():
+        if tr.missed > 0:
+            continue
+        pts = list(tr.trail)
+        if len(pts) >= 2:
+            for i in range(1, len(pts)):
+                cv2.line(annotated, pts[i - 1], pts[i], (0, 215, 255), 2, cv2.LINE_AA)
+        cx, cy = int(tr.centroid[0]), int(tr.centroid[1])
+        cv2.circle(annotated, (cx, cy), 4, (0, 215, 255), -1)
+        cv2.putText(
+            annotated,
+            f"T{tid}",
+            (cx + 6, max(cy - 6, 14)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.48,
+            (0, 215, 255),
+            1,
+            cv2.LINE_AA,
+        )
+
+
 def stream_video(
     source: int | str,
     seg_mode: str = "Contours (Separated)",
@@ -63,11 +87,14 @@ def stream_video(
     um_per_px: float | None = None,
     conf: float = 0.25,
     max_frames: int = 300,
+    enable_tracking: bool = True,
 ) -> Iterator[tuple[int, np.ndarray, dict, float]]:
     """Yield (frame_index, annotated_bgr, psd_summary, fps) from a video file or webcam."""
     cap = cv2.VideoCapture(source)
     if not cap.isOpened():
         raise RuntimeError(f"Could not open video source: {source}")
+
+    tracker = CentroidTracker(max_distance=55.0, max_missed=8) if enable_tracking else None
 
     try:
         frame_idx = 0
@@ -77,7 +104,7 @@ def stream_video(
             if not ok:
                 break
 
-            annotated, summary, _ = process_frame(
+            annotated, summary, particles = process_frame(
                 frame,
                 seg_mode=seg_mode,
                 min_area=min_area,
@@ -89,28 +116,45 @@ def stream_video(
                 conf=conf,
             )
 
+            if tracker is not None:
+                tracker.update(particles)
+                _draw_tracks(annotated, tracker)
+                summary["unique_count"] = tracker.unique_count
+            else:
+                summary["unique_count"] = summary["count"]
+
             dt = time.perf_counter() - t0
             fps = 1.0 / dt if dt > 0 else 0.0
             unit = summary["unit"]
 
             # Overlay live HUD on top-left corner
-            cv2.rectangle(annotated, (8, 8), (310, 68), (20, 20, 20), -1)
+            cv2.rectangle(annotated, (8, 8), (340, 86), (20, 20, 20), -1)
             cv2.putText(
                 annotated,
-                f"FPS: {fps:.1f} | Count: {summary['count']}",
-                (16, 32),
+                f"FPS: {fps:.1f} | In-Frame: {summary['count']}",
+                (16, 30),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                0.6,
+                0.56,
                 (0, 255, 120),
                 2,
                 cv2.LINE_AA,
             )
             cv2.putText(
                 annotated,
-                f"D50: {summary['d50']} {unit} | Span: {summary['span']}",
-                (16, 56),
+                f"Unique Tracked: {summary['unique_count']}",
+                (16, 54),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                0.55,
+                0.54,
+                (0, 215, 255),
+                1,
+                cv2.LINE_AA,
+            )
+            cv2.putText(
+                annotated,
+                f"D50: {summary['d50']} {unit} | Span: {summary['span']}",
+                (16, 76),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.52,
                 (255, 255, 255),
                 1,
                 cv2.LINE_AA,
