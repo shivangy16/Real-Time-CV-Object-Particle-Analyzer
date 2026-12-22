@@ -75,3 +75,39 @@ Evaluated via `python -m src.evaluate` against exact polygon ground-truth masks 
 - Overlapping contours: `4` merged blobs
 - Overlapping watershed: `10/10` split particles
 - Calibration D50: `60.99 px -> 30.49 µm`
+
+---
+
+## Performance & Production Engineering Benchmarks
+
+### 1. Runtime Optimization (RTX 5050 Laptop GPU, 8GB VRAM)
+Exported `models/particle_yolov8n_seg.pt` to ONNX FP32 and FP16 via `src/export_and_benchmark.py` (30 timed runs on `overlapping_particles.png`, 5 warmup):
+
+| Runtime | Size (MB) | Avg Latency (ms) | P95 (ms) | FPS | Speedup | Count |
+|---|---:|---:|---:|---:|---:|---:|
+| PyTorch FP32 (CUDA) | 6.71 | 7.94 | 9.57 | 125.9 | 1.00x | 10 |
+| ONNX FP32 (ORT-GPU) | 13.16 | 10.46 | 18.97 | 95.6 | 0.76x | 10 |
+| **ONNX FP16 (ORT-GPU)** | **6.62** | **8.19** | **9.99** | **122.1** | **0.97x** | **10** |
+
+> **Engineering Finding:** Pure GPU inference is already **>120 FPS** (`~8 ms`). The live webcam FPS drop observed in the UI is caused by **Python-side post-processing** (resizing masks, contour extraction, metric calculations) and **Streamlit frame-encoding overhead**—not GPU compute.
+
+### 2. Multi-Object Tracking: Greedy vs. Kalman + Hungarian
+Benchmarked on a synthetic crossing-particle scenario with 1 frame of full occlusion (`python -m src.benchmark_tracker`):
+
+| Tracker | Unique IDs (Ideal: 2) | ID Switches |
+|---|---:|---:|
+| Greedy `CentroidTracker` | 2 | 2 |
+| **`KalmanHungarianTracker`** | **2** | **0** |
+
+`src/video_processor.py` now uses `KalmanHungarianTracker` by default (`scipy.optimize.linear_sum_assignment` + constant-velocity Kalman filter).
+
+### 3. Synthetic-to-Real Domain Gap Analysis
+Tested the synthetic-only `YOLOv8n-seg` model on real camera and fluorescence microscopy images from `scikit-image` (`python -m src.domain_gap_eval`):
+
+| Real Image | Contours | YOLO (`conf=0.25`) | YOLO (`conf=0.50`) | Mean Conf | Behavior / Failure Mode |
+|---|---:|---:|---:|---:|---|
+| `real_coins` (24 coins) | 23 | 105 | 37 | 0.467 | Metallic specular glare & shadows trigger false positives |
+| `real_mitosis` (nuclei) | 251 | 326 | 263 | 0.655 | Strong transfer to round fluorescence nuclei |
+| `real_gravel` (texture) | 87 | 456 | 72 | 0.384 | High-frequency granular texture causes heavy over-detection |
+
+Annotated failure-mode visuals are generated in `data/outputs/domain_gap_*.png`.
