@@ -5,7 +5,7 @@ import numpy as np
 
 from src.metrics import compute_psd_summary
 from src.segmenter import segment_contours, segment_watershed
-from src.tracker import CentroidTracker
+from src.tracker import KalmanHungarianTracker
 from src.yolo_segmenter import segment_yolo
 
 
@@ -53,7 +53,7 @@ def process_frame(
     return annotated, summary, particles
 
 
-def _draw_tracks(annotated: np.ndarray, tracker: CentroidTracker) -> None:
+def _draw_tracks(annotated: np.ndarray, tracker: KalmanHungarianTracker) -> None:
     """Draw motion trails and persistent track IDs onto the annotated frame."""
     for tid, tr in tracker.tracks.items():
         if tr.missed > 0:
@@ -94,7 +94,7 @@ def stream_video(
     if not cap.isOpened():
         raise RuntimeError(f"Could not open video source: {source}")
 
-    tracker = CentroidTracker(max_distance=55.0, max_missed=8) if enable_tracking else None
+    tracker = KalmanHungarianTracker(max_disappeared=8, max_distance=55.0) if enable_tracking else None
 
     try:
         frame_idx = 0
@@ -117,7 +117,11 @@ def stream_video(
             )
 
             if tracker is not None:
-                tracker.update(particles)
+                centroids = [
+                    (p['cx'], p['cy']) if isinstance(p, dict) else (p.cx, p.cy)
+                    for p in particles
+                ]
+                tracker.update(centroids)
                 _draw_tracks(annotated, tracker)
                 summary["unique_count"] = tracker.unique_count
             else:
