@@ -150,3 +150,93 @@ def test_segmentation_regressions_and_cli(tmp_path: Path):
     df = pd.read_csv(out_dir / "summary.csv")
     assert int(df.loc[0, "count"]) == 10
     assert float(df.loc[0, "d43"]) >= float(df.loc[0, "d32"]) > 0.0
+def test_containment_suppression_larger_wins():
+    import numpy as np
+    import pytest
+    from src.yolo_segmenter import suppress_contained_contours
+
+    def rect(x1, y1, x2, y2):
+        return np.array([[[x1, y1]], [[x2, y1]], [[x2, y2]], [[x1, y2]]], dtype=np.int32)
+
+    outer = rect(10, 10, 110, 110)       # area 10000
+    inner = rect(30, 30, 60, 60)         # area 900, 100% inside outer
+    partial = rect(95, 10, 165, 110)     # partially overlaps outer (15/70 = 0.21)
+    separate = rect(200, 200, 250, 250)  # disjoint
+
+    contours = [inner, outer, partial, separate]  # inner deliberately first
+
+    kept_off, dropped_off = suppress_contained_contours(contours, thresh=None)
+    assert kept_off == [0, 1, 2, 3]
+    assert dropped_off == 0
+
+    kept, dropped = suppress_contained_contours(contours, thresh=0.85)
+    assert kept == [1, 2, 3]
+    assert dropped == 1
+
+    with pytest.raises(ValueError):
+        suppress_contained_contours(contours, thresh=0.0)
+    with pytest.raises(ValueError):
+        suppress_contained_contours(contours, thresh=1.2)
+def test_min_area_rect_rotation_invariant_aspect_ratio():
+    import numpy as np
+    import pytest
+    from src.metrics import extract_particle_metrics
+
+    base = np.array([[-60, -15], [60, -15], [60, 15], [-60, 15]], dtype=np.float64)
+    center = np.array([200.0, 200.0])
+
+    for deg in (0, 30, 45, 90):
+        rad = np.radians(deg)
+        rot = np.array([[np.cos(rad), -np.sin(rad)], [np.sin(rad), np.cos(rad)]])
+        pts = np.round(base @ rot.T + center).astype(np.int32).reshape(-1, 1, 2)
+        m = extract_particle_metrics(pts, particle_id=1, um_per_px=0.5, image_shape=(400, 400, 3))
+
+        assert m["major_axis_px"] == pytest.approx(120.0, abs=2.0)
+        assert m["minor_axis_px"] == pytest.approx(30.0, abs=2.0)
+        assert m["aspect_ratio"] == pytest.approx(4.0, rel=0.05)
+        assert m["major_axis_um"] == pytest.approx(60.0, abs=1.0)
+        assert m["minor_axis_um"] == pytest.approx(15.0, abs=1.0)
+        assert 0.0 <= m["orientation_deg"] < 180.0
+        if deg == 45:
+            # Upright bounding box collapses diagonally rotated rod to ~1.0
+            assert m["bbox_aspect_ratio"] == pytest.approx(1.0, abs=0.08)
+
+    # Degenerate collinear contour must not divide by zero
+    collinear = np.array([[[10, 10]], [[20, 10]], [[30, 10]]], dtype=np.int32)
+    md = extract_particle_metrics(collinear, particle_id=2)
+    assert np.isfinite(md["aspect_ratio"])
+
+
+def test_cli_containment_thresh_validation(tmp_path):
+    import cv2
+    import numpy as np
+    import pytest
+    from src.cli import build_parser, run_cli
+
+    img_path = tmp_path / "dot.png"
+    img = np.full((120, 120, 3), 240, dtype=np.uint8)
+    cv2.circle(img, (60, 60), 15, (30, 30, 30), -1)
+    cv2.imwrite(str(img_path), img)
+
+    parser = build_parser()
+    args_default = parser.parse_args(["--input", str(img_path)])
+    assert args_default.containment_thresh is None
+
+    args_ok = parser.parse_args([
+        "--input", str(img_path),
+        "--engine", "watershed",
+        "--output-dir", str(tmp_path / "out"),
+        "--containment-thresh", "0.85",
+    ])
+    assert args_ok.containment_thresh == pytest.approx(0.85)
+    payload = run_cli(args_ok)
+    assert payload["containment_thresh"] == pytest.approx(0.85)
+
+    for bad in ("0.0", "1.5"):
+        args_bad = parser.parse_args([
+            "--input", str(img_path),
+            "--output-dir", str(tmp_path / "out_bad"),
+            "--containment-thresh", bad,
+        ])
+        with pytest.raises(ValueError):
+            run_cli(args_bad)

@@ -61,6 +61,7 @@ def make_latency_chart() -> None:
     ax1.set_xticks(x, labels)
     ax1.set_ylabel("Total Latency (ms / frame, lower is better)")
     ax1.set_title("Frame Latency Comparison")
+    ax1.set_ylim(0, 325)
     ax1.legend(facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=8, loc="upper left")
     for bars in (b1, b2, b3):
         for bar in bars:
@@ -76,7 +77,7 @@ def make_latency_chart() -> None:
     ax2.set_xticks(x, labels)
     ax2.set_ylabel("Throughput (FPS, higher is better)")
     ax2.set_title("Real-Time Throughput & Speedup")
-    ax2.set_ylim(0, 108)
+    ax2.set_ylim(0, 114)
     ax2.legend(facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=8, loc="upper right")
     for bar, sp in zip(f2, speedups):
         v = bar.get_height()
@@ -116,10 +117,10 @@ def make_ablation_chart() -> None:
     a1 = ax1.bar(x1 - 0.18, [0.887, 0.811], 0.34, label="v1 synth-only", color=RED)
     a2 = ax1.bar(x1 + 0.18, [0.898, 0.901], 0.34, label="v2 domain+neg", color=GREEN)
     ax1.set_xticks(x1, cats1)
-    ax1.set_ylim(0.65, 1.0)
+    ax1.set_ylim(0.65, 1.05)
     ax1.set_ylabel("F1 @ IoU=0.50")
     ax1.set_title("Instance Segmentation F1")
-    ax1.legend(facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=8, loc="lower left")
+    ax1.legend(facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=7.5, loc="upper center", ncol=2)
     for bars in (a1, a2):
         for b in bars:
             ax1.text(b.get_x() + b.get_width() / 2, b.get_height() + 0.008, f"{b.get_height():.3f}", ha="center", color=FG, fontsize=8)
@@ -218,6 +219,31 @@ def make_tracker_chart() -> None:
     plt.close(fig)
 
 
+def _darken_label_backdrop(img: np.ndarray) -> np.ndarray:
+    """Add a dark translucent backdrop behind yellow header text on grayscale grids."""
+    out = img.copy()
+    h, w = out.shape[:2]
+    diff = out.max(axis=2).astype(np.int16) - out.min(axis=2).astype(np.int16)
+    bands = [(0, min(h, 48))]
+    if h > 120:
+        bands.append((max(0, h // 2 - 12), min(h, h // 2 + 48)))
+    for y0, y1 in bands:
+        ys, xs = np.where(diff[y0:y1] > 40)
+        if len(xs) == 0:
+            continue
+        bx0 = max(0, int(xs.min()) - 8)
+        bx1 = min(w, int(xs.max()) + 10)
+        by0 = max(0, y0 + int(ys.min()) - 5)
+        by1 = min(h, y0 + int(ys.max()) + 6)
+        roi = out[by0:by1, bx0:bx1]
+        fg_mask = diff[by0:by1, bx0:bx1] > 25
+        dark = np.array([15, 23, 42], dtype=np.float32)
+        blended = (roi.astype(np.float32) * 0.22 + dark * 0.78).astype(np.uint8)
+        roi[~fg_mask] = blended[~fg_mask]
+        out[by0:by1, bx0:bx1] = roi
+    return out
+
+
 def export_side_by_sides() -> None:
     pairs = [
         ("ablation_v1_vs_v2_real_coins.png", "ablation_real_coins.jpg"),
@@ -231,6 +257,8 @@ def export_side_by_sides() -> None:
             print(f"Skipping missing {src}")
             continue
         img = cv2.imread(str(src))
+        if src_name == "v2_train_preview.png" and img is not None:
+            img = _darken_label_backdrop(img)
         cv2.imwrite(str(OUT_DIR / dst_name), img, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
 
 

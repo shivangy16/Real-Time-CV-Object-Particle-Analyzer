@@ -44,6 +44,68 @@ def _load_model(model_name: str | None = None, device: str | None = None):
     return _MODEL_CACHE[key], target_device
 
 
+def suppress_contained_contours(
+    contours: list[np.ndarray],
+    thresh: float | None = 0.85,
+    areas: list[float] | None = None,
+) -> tuple[list[int], int]:
+    """Drop smaller contours mostly contained inside a larger contour (larger-wins).
+
+    Uses bounding-box pre-filtering and tight ROI rasterization to avoid full-frame masks.
+    Returns (kept_indices_in_original_order, dropped_count).
+    """
+    if thresh is None:
+        return list(range(len(contours))), 0
+    if not (0.0 < thresh <= 1.0):
+        raise ValueError(f"containment thresh must be in (0, 1], got {thresh}")
+    if len(contours) <= 1:
+        return list(range(len(contours))), 0
+
+    area_vals = [float(cv2.contourArea(c)) for c in contours] if areas is None else [float(a) for a in areas]
+    bboxes = [cv2.boundingRect(c) for c in contours]
+    order = sorted(range(len(contours)), key=lambda i: area_vals[i], reverse=True)
+
+    kept: list[int] = []
+    dropped = 0
+    for i in order:
+        xi, yi, wi, hi = bboxes[i]
+        if wi <= 0 or hi <= 0 or area_vals[i] <= 0.0:
+            kept.append(i)
+            continue
+        x2i, y2i = xi + wi, yi + hi
+        m_i = None
+        px_i = 0
+        contained = False
+        for k in kept:
+            xk, yk, wk, hk = bboxes[k]
+            ix1, iy1 = max(xi, xk), max(yi, yk)
+            ix2, iy2 = min(x2i, xk + wk), min(y2i, yk + hk)
+            if ix2 <= ix1 or iy2 <= iy1:
+                continue
+            if m_i is None:
+                m_i = np.zeros((hi, wi), dtype=np.uint8)
+                cv2.fillPoly(m_i, [contours[i] - np.array([[[xi, yi]]], dtype=np.int32)], 1)
+                px_i = int(np.count_nonzero(m_i))
+                if px_i == 0:
+                    break
+            bbox_inter = (ix2 - ix1) * (iy2 - iy1)
+            if bbox_inter < thresh * px_i:
+                continue
+            sub_i = m_i[iy1 - yi:iy2 - yi, ix1 - xi:ix2 - xi]
+            m_k = np.zeros((iy2 - iy1, ix2 - ix1), dtype=np.uint8)
+            cv2.fillPoly(m_k, [contours[k] - np.array([[[ix1, iy1]]], dtype=np.int32)], 1)
+            inter = int(np.count_nonzero(sub_i & m_k))
+            if inter / px_i >= thresh:
+                contained = True
+                break
+        if contained:
+            dropped += 1
+        else:
+            kept.append(i)
+
+    return sorted(kept), dropped
+
+
 def segment_yolo(
     image_bgr: np.ndarray,
     model_name: str | None = None,
@@ -51,8 +113,16 @@ def segment_yolo(
     min_area: float = 100.0,
     um_per_px: float | None = None,
     draw: bool = True,
+    containment_thresh: float | None = None,
 ) -> tuple[np.ndarray, list[dict], np.ndarray, str]:
-    """Run YOLOv8-seg instance segmentation with batched CPU transfers and polygon extraction."""
+    """Run YOLOv8-seg instance segmentation with batched CPU transfers and polygon extraction.
+
+    containment_thresh: optional (0, 1] ratio for opt-in larger-wins nested mask suppression
+    (recommended: 0.85 for glare-heavy scenes like coins; default None preserves v2 val F1 & speed).
+    """
+    if containment_thresh is not None and not (0.0 < containment_thresh <= 1.0):
+        raise ValueError(f"containment_thresh must be in (0, 1], got {containment_thresh}")
+
     model, device = _load_model(model_name=model_name)
     results = model.predict(source=image_bgr, conf=conf, device=device, verbose=False)
     result = results[0]
@@ -71,21 +141,31 @@ def segment_yolo(
     cls_ids = boxes.cls.cpu().numpy().astype(np.int32) if boxes is not None else np.empty(0, dtype=np.int32)
     confs = boxes.conf.cpu().numpy() if boxes is not None else np.empty(0, dtype=np.float32)
 
-    valid_contours: list[np.ndarray] = []
-    rng = np.random.default_rng(42)
-    idx = 1
-
+    candidates: list[tuple[np.ndarray, float, str, float]] = []
     for i, poly in enumerate(result.masks.xy):
         if len(poly) < 3:
             continue
         cnt = np.round(poly).astype(np.int32).reshape(-1, 1, 2)
-        if cv2.contourArea(cnt) < min_area:
+        area = float(cv2.contourArea(cnt))
+        if area < min_area:
             continue
-
-        metrics = extract_particle_metrics(cnt, idx, um_per_px=um_per_px, image_shape=image_bgr.shape)
         cls_id = int(cls_ids[i]) if i < len(cls_ids) else -1
         score = float(confs[i]) if i < len(confs) else 0.0
         label = names.get(cls_id, "obj")
+        candidates.append((cnt, area, label, score))
+
+    if containment_thresh is not None and len(candidates) > 1:
+        keep_idx, _ = suppress_contained_contours(
+            [c[0] for c in candidates],
+            thresh=containment_thresh,
+            areas=[c[1] for c in candidates],
+        )
+        candidates = [candidates[k] for k in keep_idx]
+
+    valid_contours: list[np.ndarray] = []
+    rng = np.random.default_rng(42)
+    for idx, (cnt, _, label, score) in enumerate(candidates, start=1):
+        metrics = extract_particle_metrics(cnt, idx, um_per_px=um_per_px, image_shape=image_bgr.shape)
         metrics["class"] = label
         metrics["confidence"] = round(score, 3)
 
@@ -107,7 +187,6 @@ def segment_yolo(
                 1,
                 cv2.LINE_AA,
             )
-        idx += 1
 
     if valid_contours:
         cv2.fillPoly(combined_mask, valid_contours, 255)

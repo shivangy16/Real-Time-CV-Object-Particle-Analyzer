@@ -1,5 +1,7 @@
 # Real-Time CV Object & Particle Size Analyzer
 
+[![CI](https://github.com/shivangy16/Real-Time-CV-Object-Particle-Analyzer/actions/workflows/ci.yml/badge.svg?branch=shivangy16)](https://github.com/shivangy16/Real-Time-CV-Object-Particle-Analyzer/actions/workflows/ci.yml)
+
 A modular computer vision pipeline, headless CLI, and interactive Streamlit dashboard for real-time particle segmentation, persistent multi-object tracking, calibrated Particle Size Distribution (PSD) analytics, and quantitative systems benchmarking.
 
 Rather than stopping at a working prototype, this repository documents **closed-loop engineering across three bottlenecks**: profiling and eliminating CPU post-processing stalls (~9× speedup on dense frames), closing a measured synthetic-to-real domain gap with domain randomization and hard negatives (541 → 0 hard-negative false positives), and running an isolation ablation on multi-object tracking (51.5% → 94.6% IDF1).
@@ -14,24 +16,25 @@ Rather than stopping at a working prototype, this repository documents **closed-
   - **Custom YOLOv8n-seg (GPU):** Instance segmentation fine-tuned on synthetic microscopy data with two preserved weight versions:
     - `models/particle_yolov8n_seg.pt` (`v1`, synthetic-only baseline)
     - `models/particle_yolov8n_seg_v2.pt` (`v2`, domain-randomized + hard negatives)
-  - Batched host transfers + `result.masks.xy` polygon extraction + single `cv2.fillPoly` combined mask (zero per-particle CUDA sync stalls).
+  - Batched host transfers + `result.masks.xy` polygon extraction + single `cv2.fillPoly` combined mask (zero per-particle CUDA sync stalls), plus opt-in larger-wins ROI containment suppression (`containment_thresh=0.85` for glare-heavy scenes, default `None`).
 - **Persistent Multi-Object Tracking (`src/tracker.py`)**
   - **`KalmanHungarianTracker`** (default in `src/video_processor.py`): Constant-velocity Kalman filter with numerically stable Joseph-form covariance updates, Hungarian optimal assignment (`scipy.optimize.linear_sum_assignment`), log-area similarity cost, and track confirmation (`min_hits=3`) to reject single-frame clutter spikes.
   - **`CentroidTracker`**: Greedy nearest-neighbor baseline retained for reproducible A/B comparison.
 - **Scientific PSD Analytics (`src/metrics.py`)**
-  - Contour-moment centroids (`cv2.moments`), geometry (`area`, `perimeter`, `eq_diameter`, `aspect_ratio`, `circularity`, `solidity`).
+  - Contour-moment centroids (`cv2.moments`), geometry (`area`, `perimeter`, `eq_diameter`, `circularity`, `solidity`), and rotation-invariant `cv2.minAreaRect` metrics (`major_axis`, `minor_axis`, `orientation_deg`, true `aspect_ratio` alongside `bbox_aspect_ratio`; on a 45°-rotated `120×30` rod, `bbox_aspect_ratio=1.000` while `aspect_ratio=4.048`).
   - Number-weighted percentiles (`D10`, `D50`, `D90`, `Span`) plus moment-weighted diameters: **Sauter mean `D[3,2]`** (surface-area weighted) and **De Brouckere mean `D[4,3]`** (volume/mass weighted).
   - Optional spatial calibration (`px` → `µm`) and **border-particle rejection** (`touches_border` / `exclude_border=True`) across all 3 engines to prevent frame-edge clipping bias.
 - **Headless CLI (`src/cli.py`)**
-  - Single-image or batch-folder execution supporting `--engine contours|watershed|yolo-v2|yolo-v1`, `--um-per-px`, `--exclude-border`, and `--save-annotated`, exporting `summary.csv`, `particles.csv`, and `summary.json`.
+  - Single-image or batch-folder execution supporting `--engine contours|watershed|yolo-v2|yolo-v1`, `--containment-thresh`, `--um-per-px`, `--exclude-border`, and `--save-annotated`, exporting `summary.csv`, `particles.csv`, and `summary.json`.
 - **5 Interactive Modes in Streamlit (`app.py`)**
   1. Built-in Sample (clean, noisy, overlapping synthetic sets)
   2. Upload Image (PNG / JPG / TIF)
   3. Batch Processing (multi-image queue, preview grid, Summary & All-Particles CSV exports)
-  4. Video / Webcam (live FPS HUD, In-Frame & Unique Tracked counts, CSV export)
-  5. Benchmark Comparison (side-by-side latency & throughput charts)
+  4. Video / Webcam (built-in `tracking_demo.mp4` or upload/webcam, live HUD with `D[3,2]`/`D[4,3]`, Unique Tracked & Border Excluded counts, temp-file cleanup, CSV export)
+  5. Benchmark Comparison (side-by-side latency & throughput charts synced with `v2`/`v1`, containment suppression, border exclusion & calibration)
+  - Shared sidebar controls for `v2`/`v1` weights, opt-in containment suppression, `exclude_border`, and direct or **Known Reference Length** (`µm / px`) calibration.
 - **Automated Testing & CI (`.github/workflows/ci.yml`)**
-  - `pytest` unit and integration suite (`tests/test_suite.py`) covering exact `D[3,2]`/`D[4,3]` math, border rejection, Joseph-form covariance symmetry/PSD stability, clutter suppression, area-based swap resistance, segmentation regressions, and CLI smoke tests.
+  - `pytest` unit and integration suite (`tests/test_suite.py`, **11 passing tests**) covering exact `D[3,2]`/`D[4,3]` math, border rejection, rotation-invariant `minAreaRect` geometry, nested containment suppression, Joseph-form covariance symmetry/PSD stability, clutter suppression, area-based swap resistance, segmentation regressions, and CLI validation/smoke tests.
 
 ---
 
@@ -133,6 +136,21 @@ To isolate **data engineering**, architecture and training hyperparameters were 
 
 > **Honest Tradeoff (`*real_mitosis`):** `data.human_mitosis()` ships without ground-truth instance masks, so raw count alone does not prove higher accuracy. Visually, `v2` suppresses glare and nested duplicates dramatically on `real_coins` and quiets almost all false grain detections on `real_gravel`, but it **misses some very small, faint, low-contrast nuclei** in `real_mitosis`—a classic precision–recall tradeoff. Both weight files are preserved and selectable via `src/cli.py --engine yolo-v2|yolo-v1` and `resolve_model_path()`.
 
+### Opt-In Nested Containment Suppression (`suppress_contained_contours()`)
+Standard box NMS misses small glare masks nested completely *inside* a larger coin. Benchmarking **larger-wins ROI containment suppression** (keeping the enclosing mask even when the inner glare spot has higher confidence) shows a clear precision–recall tradeoff:
+
+| Model / Eval Set (`conf=0.25`, `area≥100`) | Off (F1 / Count) | `0.85` (F1 / Count) | Dropped | Avg Overhead |
+| :--- | :---: | :---: | :---: | :---: |
+| `v2` on `v1_val` (795 GT) | **0.8975** | 0.8921 | 11 | 0.116 ms |
+| `v2` on `v2_hard_val` (1,147 GT) | **0.9015** | 0.9010 | 10 | 0.179 ms |
+| `v1` on `v1_val` (795 GT) | 0.8876 | **0.8903** | 7 | 0.119 ms |
+| `v1` on `v2_hard_val` (1,147 GT) | 0.8124 | **0.8164** | 22 | 0.223 ms |
+| `v2` on `real_coins` (24 coins) | 39 (`D50=28.81 px`) | **32 (`D50=37.14 px`)** | 7 | 0.44 ms |
+| `v2` on `real_mitosis` (nuclei)* | 93 | 93 | 0 | 1.33 ms |
+| `v2` on `real_gravel` (texture) | 60 | 58 | 2 | 0.67 ms |
+
+*`v1` on `real_gravel` (`428` dets) incurs `26.04 ms` suppression overhead. Because always-on `0.85` slightly trims `v2` recall on synthetic occluded particles (`v1_val`: `−0.0054` F1), containment suppression defaults to **off (`None`)** and is exposed as an opt-in toggle/flag (`0.85` preset in `app.py`, `--containment-thresh 0.85` in `src/cli.py`).*
+
 ---
 
 ## 3. Multi-Object Tracking Isolation Ablation (`src/benchmark_tracker.py`)
@@ -160,6 +178,11 @@ To isolate **data engineering**, architecture and training hyperparameters were 
 
 > **Key Engineering Finding:** Adding Mahalanobis gating looked better on paper, but **hurt `IDF1` (`94.6% → 90.3%`)** under curved multi-frame occlusions and boundary bounces because linear-velocity covariance bounds rejected valid re-attachments and spawned new tracks. Therefore `KalmanHungarianTracker` defaults to **`use_mahalanobis=False`, `min_hits=3`, and `area_weight=25.0`** (keeping Mahalanobis gating available as an opt-in parameter).
 
+### Built-In End-to-End Tracking Demo (`src/generate_demo_video.py`)
+Generates a deterministic `640×480`, `120`-frame (`20 fps`) brightfield sequence (`data/raw/tracking_demo.mp4`) with 8 smooth dome-shaded beads, a head-on center crossing (frame 50), a 2-frame dropout (frames 75–76), and 4 single-frame clutter specks:
+- `watershed`: **35.5 FPS**, `unique=8/8`, `D50=33.29 px`, `D[3,2]=36.88 px`, `D[4,3]=38.31 px`
+- `yolo-v2`: **91.9 FPS**, `unique=8/8`, `D50=33.95 px`, `D[3,2]=37.30 px`, `D[4,3]=38.66 px`
+
 ---
 
 ## 4. Classical vs. Deep-Learning Baselines (Original `v1` Suite)
@@ -182,6 +205,15 @@ To isolate **data engineering**, architecture and training hyperparameters were 
 
 *(Legacy `src/evaluate.py` runs `result.masks.data`; `src/ablation_v1_v2.py` uses the production `result.masks.xy` path, giving `v1` Mean IoU `0.875` and D50 Err `8.06%`.)*
 
+**Updated `src/benchmark.py` (`overlapping_particles.png`, 10-run avg, `0.5 µm/px`, `exclude_border=True`)**
+
+| Engine | Avg Latency (ms) | FPS | Count | D50 (µm) | D[3,2] (µm) | D[4,3] (µm) | Span |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| Contours (CPU) | 1.64 | 608.2 | 4 *(merged)* | 56.70 | 57.14 | 57.73 | 0.230 |
+| Watershed (CPU) | 46.77 | 21.4 | **10** | 35.39 | 36.05 | 36.48 | 0.281 |
+| YOLOv8n-seg `v1` (GPU) | 12.39 | 80.7 | **10** | 35.96 | 36.38 | 36.62 | 0.207 |
+| **YOLOv8n-seg `v2` (GPU)** | **12.77** | **78.3** | **10** | **38.17** | **37.46** | **37.68** | **0.208** |
+
 ---
 
 ## Project Structure
@@ -192,7 +224,8 @@ To isolate **data engineering**, architecture and training hyperparameters were 
 - `src/yolo_segmenter.py` — Optimized YOLOv8n-seg wrapper (`masks.xy`, batched transfers, `v1`/`v2` resolver)
 - `src/metrics.py` — Contour-moment geometry, `D10`/`D50`/`D90`/`Span`, `D[3,2]`/`D[4,3]`, border exclusion
 - `src/tracker.py` — `KalmanHungarianTracker` (Joseph form, area cost, `min_hits`) & `CentroidTracker`
-- `src/video_processor.py` — Live video/webcam pipeline with confirmed-track HUD
+- `src/video_processor.py` — Live video/webcam pipeline with `v2`/`v1` selection, containment suppression, border exclusion & PSD HUD
+- `src/generate_demo_video.py` — Generates deterministic brightfield tracking demo video (`data/raw/tracking_demo.mp4`)
 - `src/dataset_builder.py` / `src/dataset_builder_v2.py` — Synthetic `v1` & domain-randomized `v2` generators
 - `src/train_yolo.py` — GPU fine-tuning script (supports custom `--data`, `--name`, `--out`, `--seed`)
 - `src/profile_pipeline.py` / `src/bench_postproc.py` / `src/export_and_benchmark.py` — Profiling, post-proc A/B, ONNX FP16/FP32 benchmarks
@@ -219,6 +252,7 @@ python -m pytest -v
 # Headless CLI examples (adds D[3,2], D[4,3], border exclusion & JSON/CSV export)
 python -m src.cli --input data/raw/overlapping_particles.png --engine watershed --um-per-px 0.5 --exclude-border --save-annotated
 python -m src.cli --input data/raw/overlapping_particles.png --engine yolo-v2 --um-per-px 0.5 --exclude-border --save-annotated
+python -m src.cli --input path/to/glare_coins.png --engine yolo-v2 --containment-thresh 0.85 --save-annotated
 
 # Reproduce datasets, training, ablations & profiling
 python -m src.dataset_builder
@@ -229,6 +263,7 @@ python -m src.domain_gap_eval
 python -m src.ablation_v1_v2
 python -m src.profile_pipeline
 python -m src.bench_postproc
+python -m src.generate_demo_video
 python -m src.benchmark_tracker
 
 # Launch interactive dashboard

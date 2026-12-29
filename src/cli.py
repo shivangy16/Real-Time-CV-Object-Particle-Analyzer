@@ -34,6 +34,7 @@ def run_engine(
     conf: float,
     weights: str | None,
     save_annotated: bool,
+    containment_thresh: float | None = None,
 ):
     if engine == "contours":
         ann, particles, _ = segment_contours(
@@ -68,6 +69,7 @@ def run_engine(
         min_area=min_area,
         um_per_px=um_per_px,
         draw=save_annotated,
+        containment_thresh=containment_thresh,
     )
     return ann, particles, dev
 
@@ -82,6 +84,8 @@ def run_cli(args: argparse.Namespace) -> dict:
     if args.save_annotated:
         (out_dir / "annotated").mkdir(parents=True, exist_ok=True)
 
+    if args.containment_thresh is not None and not (0.0 < args.containment_thresh <= 1.0):
+        raise ValueError(f"--containment-thresh must be in (0, 1], got {args.containment_thresh}")
     use_microns = args.um_per_px is not None and args.um_per_px > 0
     summary_rows: list[dict] = []
     particle_rows: list[dict] = []
@@ -104,6 +108,7 @@ def run_cli(args: argparse.Namespace) -> dict:
             conf=args.conf,
             weights=args.weights,
             save_annotated=args.save_annotated,
+            containment_thresh=args.containment_thresh,
         )
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
@@ -127,6 +132,7 @@ def run_cli(args: argparse.Namespace) -> dict:
     payload = {
         "engine": args.engine,
         "exclude_border": bool(args.exclude_border),
+        "containment_thresh": args.containment_thresh,
         "um_per_px": args.um_per_px,
         "images_processed": len(summary_rows),
         "results": summary_rows,
@@ -148,6 +154,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--output-dir", "-o", type=Path, default=Path("data/outputs/cli"))
     p.add_argument("--weights", type=str, default=None, help="Optional explicit YOLO .pt/.onnx path.")
     p.add_argument("--conf", type=float, default=0.25)
+    p.add_argument(
+        "--containment-thresh",
+        type=float,
+        default=None,
+        help="Optional (0, 1] larger-wins nested mask suppression ratio (e.g. 0.85 for glare-heavy scenes).",
+    )
     p.add_argument("--min-area", type=float, default=100.0)
     p.add_argument("--min-distance", type=int, default=13)
     p.add_argument("--blur-kernel", type=int, default=5)

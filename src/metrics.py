@@ -55,8 +55,8 @@ def compute_psd_summary(
         "d10": round(float(d10), 2),
         "d50": round(float(d50), 2),
         "d90": round(float(d90), 2),
-        "d32": round(d32, 2),
-        "d43": round(d43, 2),
+        "d32": round(float(d32), 2),
+        "d43": round(float(d43), 2),
         "span": round(span, 3),
         "mean_circularity": round(float(np.mean(circularities)), 3),
         "unit": unit,
@@ -70,7 +70,7 @@ def extract_particle_metrics(
     image_shape: tuple[int, ...] | None = None,
     border_margin: int = 2,
 ) -> dict:
-    """Compute geometric, morphological, and optional border-touch flags for one contour."""
+    """Compute geometric, rotation-invariant, and border-touch metrics for one contour."""
     area = float(cv2.contourArea(contour))
     perimeter = float(cv2.arcLength(contour, True))
     x, y, w, h = cv2.boundingRect(contour)
@@ -78,7 +78,26 @@ def extract_particle_metrics(
     eq_diameter_px = float(np.sqrt(4.0 * area / np.pi))
     circularity = float((4.0 * np.pi * area) / (perimeter ** 2)) if perimeter > 0 else 0.0
     circularity = min(circularity, 1.0)
-    aspect_ratio = float(max(w, h) / min(w, h)) if min(w, h) > 0 else 1.0
+    bbox_aspect_ratio = float(max(w, h) / min(w, h)) if min(w, h) > 0 else 1.0
+
+    # Rotation-invariant minimum-area bounding rectangle
+    rect = cv2.minAreaRect(contour)
+    (_, _), (rw, rh), _ = rect
+    major_axis_px = float(max(rw, rh))
+    minor_axis_px = float(min(rw, rh))
+    aspect_ratio = float(major_axis_px / minor_axis_px) if minor_axis_px > 0 else bbox_aspect_ratio
+
+    # Unambiguous major-axis orientation in [0, 180) deg derived from box edges
+    if abs(major_axis_px - minor_axis_px) < 1e-6 or major_axis_px == 0.0:
+        orientation_deg = 0.0
+    else:
+        pts = cv2.boxPoints(rect)
+        e0 = pts[1] - pts[0]
+        e1 = pts[2] - pts[1]
+        vec = e0 if float(np.hypot(e0[0], e0[1])) >= float(np.hypot(e1[0], e1[1])) else e1
+        orientation_deg = float(np.degrees(np.arctan2(vec[1], vec[0])) % 180.0)
+        if round(orientation_deg, 1) >= 180.0:
+            orientation_deg = 0.0
 
     hull_area = float(cv2.contourArea(cv2.convexHull(contour)))
     solidity = float(area / hull_area) if hull_area > 0 else 0.0
@@ -108,7 +127,11 @@ def extract_particle_metrics(
         "eq_diameter_px": round(eq_diameter_px, 2),
         "width_px": int(w),
         "height_px": int(h),
+        "major_axis_px": round(major_axis_px, 2),
+        "minor_axis_px": round(minor_axis_px, 2),
+        "orientation_deg": round(orientation_deg, 1),
         "aspect_ratio": round(aspect_ratio, 3),
+        "bbox_aspect_ratio": round(bbox_aspect_ratio, 3),
         "circularity": round(circularity, 3),
         "solidity": round(solidity, 3),
         "centroid_x": cx,
@@ -119,6 +142,8 @@ def extract_particle_metrics(
     if um_per_px is not None and um_per_px > 0:
         metrics["eq_diameter_um"] = round(eq_diameter_px * um_per_px, 2)
         metrics["area_um2"] = round(area * (um_per_px ** 2), 2)
+        metrics["major_axis_um"] = round(major_axis_px * um_per_px, 2)
+        metrics["minor_axis_um"] = round(minor_axis_px * um_per_px, 2)
 
     return metrics
 
