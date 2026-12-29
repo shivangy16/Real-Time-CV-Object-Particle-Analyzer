@@ -1,4 +1,4 @@
-﻿import shutil
+import shutil
 import time
 from pathlib import Path
 import cv2

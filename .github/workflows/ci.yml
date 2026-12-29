@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install lightweight CPU dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install numpy pandas opencv-python-headless scipy scikit-image pytest
+
+      - name: Generate synthetic test samples
+        run: python -m src.generate_samples
+
+      - name: Run legacy pipeline verification
+        run: python -m tests.test_pipeline
+
+      - name: Run pytest suite
+        run: python -m pytest -v tests/test_suite.py

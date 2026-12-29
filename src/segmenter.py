@@ -1,4 +1,4 @@
-﻿from pathlib import Path
+from pathlib import Path
 import cv2
 import numpy as np
 from scipy import ndimage as ndi
@@ -54,7 +54,7 @@ def segment_contours(
     for cnt in contours:
         if cv2.contourArea(cnt) < min_area:
             continue
-        metrics = extract_particle_metrics(cnt, idx, um_per_px=um_per_px)
+        metrics = extract_particle_metrics(cnt, idx, um_per_px=um_per_px, image_shape=image_bgr.shape)
         _draw_particle(annotated, cnt, metrics)
         particles.append(metrics)
         idx += 1
@@ -104,7 +104,7 @@ def segment_watershed(
         if cv2.contourArea(cnt) < min_area:
             continue
 
-        metrics = extract_particle_metrics(cnt, idx, um_per_px=um_per_px)
+        metrics = extract_particle_metrics(cnt, idx, um_per_px=um_per_px, image_shape=image_bgr.shape)
         color = tuple(int(c) for c in rng.integers(40, 220, size=3))
         _draw_particle(annotated, cnt, metrics, color=color)
         particles.append(metrics)

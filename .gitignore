@@ -16,3 +16,5 @@ data/yolo_dataset/
 project_dump.txt
 
 *.cache
+data/yolo_dataset_v2/
+data/real/

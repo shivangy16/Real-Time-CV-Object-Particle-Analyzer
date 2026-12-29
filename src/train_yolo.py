@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import argparse
 import shutil
@@ -18,14 +18,20 @@ def train(
     imgsz: int = 640,
     batch: int = 8,
     base_model: str = DEFAULT_BASE,
+    name: str = "yolov8n_seg",
+    out_weights: Path = MODELS_DIR / "particle_yolov8n_seg.pt",
+    seed: int = 42,
 ) -> Path:
     if not data_yaml.exists():
         raise FileNotFoundError(
-            f"{data_yaml} not found. Run 'python -m src.dataset_builder' first."
+            f"{data_yaml} not found. Run dataset builder first."
         )
 
     device = "0" if torch.cuda.is_available() else "cpu"
-    print(f"Training {base_model} on device={device} | epochs={epochs} | imgsz={imgsz} | batch={batch}")
+    print(
+        f"Training {base_model} on device={device} | data={data_yaml} | "
+        f"epochs={epochs} | imgsz={imgsz} | batch={batch} | run={name}"
+    )
 
     model = YOLO(base_model)
     results = model.train(
@@ -35,19 +41,19 @@ def train(
         batch=batch,
         device=device,
         project="runs/particle_seg",
-        name="yolov8n_seg",
+        name=name,
         exist_ok=True,
         patience=12,
         workers=2,
+        seed=seed,
         verbose=True,
     )
 
     best_src = Path(results.save_dir) / "weights" / "best.pt"
-    MODELS_DIR.mkdir(parents=True, exist_ok=True)
-    best_dst = MODELS_DIR / "particle_yolov8n_seg.pt"
-    shutil.copy2(best_src, best_dst)
-    print(f"Saved best custom weights -> {best_dst.resolve()}")
-    return best_dst
+    out_weights.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(best_src, out_weights)
+    print(f"Saved best custom weights -> {out_weights.resolve()}")
+    return out_weights
 
 
 def main() -> None:
@@ -56,8 +62,19 @@ def main() -> None:
     parser.add_argument("--epochs", type=int, default=35)
     parser.add_argument("--imgsz", type=int, default=640)
     parser.add_argument("--batch", type=int, default=8)
+    parser.add_argument("--name", type=str, default="yolov8n_seg")
+    parser.add_argument("--out", type=Path, default=MODELS_DIR / "particle_yolov8n_seg.pt")
+    parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
-    train(data_yaml=args.data, epochs=args.epochs, imgsz=args.imgsz, batch=args.batch)
+    train(
+        data_yaml=args.data,
+        epochs=args.epochs,
+        imgsz=args.imgsz,
+        batch=args.batch,
+        name=args.name,
+        out_weights=args.out,
+        seed=args.seed,
+    )
 
 
 if __name__ == "__main__":

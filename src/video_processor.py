@@ -1,4 +1,4 @@
-﻿import time
+import time
 from typing import Iterator
 import cv2
 import numpy as np
@@ -56,9 +56,9 @@ def process_frame(
 def _draw_tracks(annotated: np.ndarray, tracker: KalmanHungarianTracker) -> None:
     """Draw motion trails and persistent track IDs onto the annotated frame."""
     for tid, tr in tracker.tracks.items():
-        if tr.missed > 0:
+        if tr.disappeared > 0 or not tr.confirmed:
             continue
-        pts = list(tr.trail)
+        pts = list(tr.history)
         if len(pts) >= 2:
             for i in range(1, len(pts)):
                 cv2.line(annotated, pts[i - 1], pts[i], (0, 215, 255), 2, cv2.LINE_AA)
@@ -94,7 +94,7 @@ def stream_video(
     if not cap.isOpened():
         raise RuntimeError(f"Could not open video source: {source}")
 
-    tracker = KalmanHungarianTracker(max_disappeared=8, max_distance=55.0) if enable_tracking else None
+    tracker = KalmanHungarianTracker(max_disappeared=8, max_distance=55.0, min_hits=3, area_weight=25.0) if enable_tracking else None
 
     try:
         frame_idx = 0
@@ -118,10 +118,11 @@ def stream_video(
 
             if tracker is not None:
                 centroids = [
-                    (p['cx'], p['cy']) if isinstance(p, dict) else (p.cx, p.cy)
+                    (p['centroid_x'], p['centroid_y']) if isinstance(p, dict) else (p.cx, p.cy)
                     for p in particles
                 ]
-                tracker.update(centroids)
+                areas = [float(p['area_px']) if isinstance(p, dict) else float(p.area) for p in particles]
+                tracker.update(centroids, areas=areas)
                 _draw_tracks(annotated, tracker)
                 summary["unique_count"] = tracker.unique_count
             else:
