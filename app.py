@@ -533,15 +533,22 @@ if summary["count"] > 0:
         ),
         secondary_y=True,
     )
-    fig.update_layout(
-        title=f"Particle Size Distribution ({unit})",
-        xaxis_title=f"Equivalent Diameter ({unit})",
-        yaxis_title="Particle Count",
-        yaxis2_title="Cumulative %",
-        height=400,
-        margin=dict(l=20, r=20, t=50, b=20),
+    fig.update_yaxes(title_text="Particle Count", secondary_y=False, automargin=True)
+    fig.update_yaxes(
+        title_text="Cumulative %",
+        range=[0, 105],
+        tickvals=[0, 25, 50, 75, 100],
+        secondary_y=True,
+        automargin=True,
     )
-    st.plotly_chart(fig, width="stretch")
+    fig.update_layout(
+        xaxis_title=f"Equivalent Diameter ({unit})",
+        height=400,
+        margin=dict(l=10, r=10, t=42, b=30),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="center", x=0.5),
+    )
+    st.subheader(f"Particle Size Distribution ({unit})")
+    st.plotly_chart(fig, width="stretch", config={"displayModeBar": "hover"})
 elif summary["border_excluded"] > 0:
     st.warning("All detected particles touched the frame border. Uncheck border exclusion to include them in PSD stats.")
 else:
@@ -550,6 +557,7 @@ else:
 if particles:
     df = particles_to_dataframe(particles)
     st.subheader("Per-Particle Measurements")
+    st.caption("Scroll or swipe horizontally to view all columns.")
     st.dataframe(df, width="stretch", hide_index=True)
 
     csv_bytes = df.to_csv(index=False).encode("utf-8")
