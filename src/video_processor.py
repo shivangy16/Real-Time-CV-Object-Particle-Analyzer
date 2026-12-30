@@ -65,25 +65,72 @@ def process_frame(
 
 def _draw_tracks(annotated: np.ndarray, tracker: KalmanHungarianTracker) -> None:
     """Draw motion trails and persistent track IDs onto the annotated frame."""
+    scale = float(np.clip(annotated.shape[1] / 900.0, 0.72, 1.35))
+    line_w = max(1, int(round(2 * scale)))
+    dot_r = max(3, int(round(4 * scale)))
+    font_s = 0.50 * scale
     for tid, tr in tracker.tracks.items():
         if tr.disappeared > 0 or not tr.confirmed:
             continue
         pts = list(tr.history)
         if len(pts) >= 2:
             for i in range(1, len(pts)):
-                cv2.line(annotated, pts[i - 1], pts[i], (0, 215, 255), 2, cv2.LINE_AA)
+                cv2.line(annotated, pts[i - 1], pts[i], (0, 215, 255), line_w, cv2.LINE_AA)
         cx, cy = int(tr.centroid[0]), int(tr.centroid[1])
-        cv2.circle(annotated, (cx, cy), 4, (0, 215, 255), -1)
+        cv2.circle(annotated, (cx, cy), dot_r, (0, 215, 255), -1)
         cv2.putText(
             annotated,
             f"T{tid}",
-            (cx + 6, max(cy - 6, 14)),
+            (cx + dot_r + 3, max(cy - dot_r - 2, 14)),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.48,
+            font_s,
             (0, 215, 255),
             1,
             cv2.LINE_AA,
         )
+
+
+def _draw_hud(annotated: np.ndarray, fps: float, summary: dict) -> None:
+    """Draw a compact, semi-transparent, resolution-scaled telemetry HUD."""
+    h, w = annotated.shape[:2]
+    scale = float(np.clip(w / 960.0, 0.68, 1.25))
+    unit = summary["unit"]
+    hud_unit = "um" if unit == "\u00b5m" else unit  # OpenCV Hershey font lacks U+00B5
+
+    lines = [
+        (f"FPS: {fps:.1f} | Count: {summary['count']}", 0.58 * scale, (0, 255, 120), 2 if scale >= 0.85 else 1),
+        (f"Unique: {summary['unique_count']} | Edge Excl: {summary['border_excluded']}", 0.50 * scale, (0, 215, 255), 1),
+        (f"D50: {summary['d50']} {hud_unit} | Span: {summary['span']}", 0.50 * scale, (255, 255, 255), 1),
+        (f"D[3,2]: {summary['d32']} | D[4,3]: {summary['d43']} {hud_unit}", 0.50 * scale, (210, 230, 255), 1),
+    ]
+
+    pad_x = max(8, int(round(10 * scale)))
+    pad_y = max(6, int(round(8 * scale)))
+    gap = max(5, int(round(6 * scale)))
+    sizes = [cv2.getTextSize(txt, cv2.FONT_HERSHEY_SIMPLEX, fs, th) for txt, fs, _, th in lines]
+    box_w = max(tw for (tw, _), _ in sizes) + 2 * pad_x
+    box_h = sum(th + bl for (_, th), bl in sizes) + gap * (len(lines) - 1) + 2 * pad_y
+
+    x0, y0 = 8, 8
+    x1, y1 = min(w - 1, x0 + box_w), min(h - 1, y0 + box_h)
+    roi = annotated[y0:y1, x0:x1]
+    overlay = np.full_like(roi, (15, 23, 42))
+    annotated[y0:y1, x0:x1] = cv2.addWeighted(overlay, 0.72, roi, 0.28, 0)
+
+    y_cursor = y0 + pad_y
+    for (txt, fs, color, th), ((_, text_h), bl) in zip(lines, sizes):
+        y_cursor += text_h
+        cv2.putText(
+            annotated,
+            txt,
+            (x0 + pad_x, y_cursor),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            fs,
+            color,
+            th,
+            cv2.LINE_AA,
+        )
+        y_cursor += bl + gap
 
 
 def stream_video(
@@ -154,50 +201,7 @@ def stream_video(
 
             dt = time.perf_counter() - t0
             fps = 1.0 / dt if dt > 0 else 0.0
-            unit = summary["unit"]
-
-            # Overlay live HUD on top-left corner
-            cv2.rectangle(annotated, (8, 8), (370, 108), (20, 20, 20), -1)
-            cv2.putText(
-                annotated,
-                f"FPS: {fps:.1f} | Count: {summary['count']}",
-                (16, 28),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.54,
-                (0, 255, 120),
-                2,
-                cv2.LINE_AA,
-            )
-            cv2.putText(
-                annotated,
-                f"Unique Tracked: {summary['unique_count']} | Edge Excl: {summary['border_excluded']}",
-                (16, 50),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.48,
-                (0, 215, 255),
-                1,
-                cv2.LINE_AA,
-            )
-            cv2.putText(
-                annotated,
-                f"D50: {summary['d50']} {unit} | Span: {summary['span']}",
-                (16, 72),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.48,
-                (255, 255, 255),
-                1,
-                cv2.LINE_AA,
-            )
-            cv2.putText(
-                annotated,
-                f"D[3,2]: {summary['d32']} | D[4,3]: {summary['d43']} {unit}",
-                (16, 94),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.48,
-                (210, 230, 255),
-                1,
-                cv2.LINE_AA,
-            )
+            _draw_hud(annotated, fps, summary)
 
             frame_idx += 1
             yield frame_idx, annotated, summary, fps

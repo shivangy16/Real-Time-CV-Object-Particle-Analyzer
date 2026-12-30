@@ -1,3 +1,7 @@
+import os
+import shutil
+import sys
+import urllib.request
 from pathlib import Path
 import cv2
 import numpy as np
@@ -15,19 +19,51 @@ def _get_device() -> str:
         return "cpu"
 
 
+WEIGHTS_RELEASE_BASE = (
+    "https://github.com/shivangy16/Real-Time-CV-Object-Particle-Analyzer"
+    "/releases/download/v1.0-weights"
+)
 CUSTOM_MODEL_PATH = Path("models/particle_yolov8n_seg.pt")
 CUSTOM_MODEL_V2_PATH = Path("models/particle_yolov8n_seg_v2.pt")
+
+
+def _ensure_weights(path: Path, timeout: float = 60.0) -> bool:
+    """Download custom weights from GitHub Releases if missing locally."""
+    if path.exists() and path.stat().st_size > 1_000_000:
+        return True
+    if os.environ.get("PARTICLE_NO_DOWNLOAD") == "1":
+        return False
+    url = f"{WEIGHTS_RELEASE_BASE}/{path.name}"
+    tmp_path = path.with_suffix(path.suffix + ".tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        req = urllib.request.Request(url, headers={"User-Agent": "particle-analyzer"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp, open(tmp_path, "wb") as f:
+            shutil.copyfileobj(resp, f)
+        if tmp_path.stat().st_size < 1_000_000:
+            raise ValueError(f"Downloaded file too small ({tmp_path.stat().st_size} bytes)")
+        tmp_path.replace(path)
+        return True
+    except Exception as exc:
+        tmp_path.unlink(missing_ok=True)
+        print(f"[yolo_segmenter] Could not download {url}: {exc}", file=sys.stderr)
+        return False
 
 
 def resolve_default_model() -> str:
     return str(CUSTOM_MODEL_PATH) if CUSTOM_MODEL_PATH.exists() else "yolov8n-seg.pt"
 
 
-def resolve_model_path(version: str = "v2") -> str:
-    """Resolve custom weights by version ('v2' or 'v1'), falling back safely."""
-    if version == "v2" and CUSTOM_MODEL_V2_PATH.exists():
-        return str(CUSTOM_MODEL_V2_PATH)
+def resolve_model_path(version: str = "v2", allow_download: bool = True) -> str:
+    """Resolve custom weights by version ('v2' or 'v1'), downloading from Releases if missing."""
+    if version == "v2":
+        if CUSTOM_MODEL_V2_PATH.exists():
+            return str(CUSTOM_MODEL_V2_PATH)
+        if allow_download and _ensure_weights(CUSTOM_MODEL_V2_PATH):
+            return str(CUSTOM_MODEL_V2_PATH)
     if CUSTOM_MODEL_PATH.exists():
+        return str(CUSTOM_MODEL_PATH)
+    if allow_download and _ensure_weights(CUSTOM_MODEL_PATH):
         return str(CUSTOM_MODEL_PATH)
     return "yolov8n-seg.pt"
 

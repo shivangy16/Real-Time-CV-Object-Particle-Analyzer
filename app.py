@@ -31,6 +31,10 @@ SAMPLES = {
     "Overlapping Particles": SAMPLE_DIR / "overlapping_particles.png",
 }
 
+if not all(p.exists() for p in SAMPLES.values()):
+    from src.generate_samples import main as _generate_samples_main
+    _generate_samples_main()
+
 with st.sidebar:
     st.header("1. Input Mode")
     source = st.radio(
@@ -89,6 +93,7 @@ with st.sidebar:
             vid_file = st.file_uploader("Upload MP4 / AVI / MOV", type=["mp4", "avi", "mov"])
         else:
             video_source = 0
+            st.caption("Live webcam works on local runs; cloud hosts have no camera attached.")
         max_frames = st.slider("Max frames to process", min_value=50, max_value=1000, value=250, step=50)
 
     st.divider()
@@ -438,7 +443,13 @@ if source == "Video / Webcam (Real-Time)":
                     "unit": unit,
                 })
         except RuntimeError as exc:
-            st.error(str(exc))
+            if video_source == 0:
+                st.error(
+                    f"{exc}. Live webcam (`Device 0`) only works when running locally (`streamlit run app.py`). "
+                    "On cloud deployments, choose **Built-in Demo Video (Tracking)** or **Upload Video File**."
+                )
+            else:
+                st.error(str(exc))
         finally:
             if tmp_path is not None:
                 tmp_path.unlink(missing_ok=True)

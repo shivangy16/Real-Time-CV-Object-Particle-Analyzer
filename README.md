@@ -185,7 +185,40 @@ Generates a deterministic `640×480`, `120`-frame (`20 fps`) brightfield sequenc
 
 ---
 
-## 4. Classical vs. Deep-Learning Baselines (Original `v1` Suite)
+## 4. Real Electron Microscopy Zero-Shot Benchmark (EMPS)
+
+To measure generalization on **real, human-annotated microscopy** with zero training leakage, every engine was evaluated zero-shot via `python -m src.eval_emps` on the full **`test.csv`** split of the [EMPS dataset](https://github.com/by256/emps) (CC BY 4.0): **99 images, 2,314 GT particle masks (`area >= 100 px²`)**, spanning **63 dark-on-bright** and **36 bright-on-dark** micrographs.
+
+### Overall (`test.csv`, 99 images, exact mask IoU @ 0.50, `conf=0.25`)
+
+| Engine | Precision | Recall | F1@0.5 | Mean IoU | Count MAE | D50 Err % | Pool D50 (`pred / GT`) | Avg ms |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| Contours (`dark`) | 0.494 | 0.210 | 0.295 | 0.764 | 16.01 | 313.8 | 37.4 / 50.5 px | **1.2** |
+| Contours (`bright`) | 0.279 | 0.125 | 0.172 | 0.752 | 18.37 | 394.8 | 29.1 / 50.5 px | **1.2** |
+| Watershed (`dark`) | 0.241 | 0.379 | 0.295 | 0.799 | 19.53 | 62.7 | 36.9 / 50.5 px | 155.1 |
+| Watershed (`bright`) | 0.128 | 0.193 | 0.154 | 0.778 | 19.75 | 92.8 | 31.0 / 50.5 px | 145.6 |
+| YOLOv8n-seg `v1` (synth) | 0.235 | 0.548 | 0.330 | 0.731 | 31.13 | 54.5 | 29.3 / 50.5 px | 27.9 |
+| YOLOv8n-seg `v2` (dom+neg) | 0.551 | **0.670** | 0.605 | **0.807** | 9.12 | 42.3 | 34.2 / 50.5 px | 19.0 |
+| **YOLOv8n-seg `v2` (`cont=0.85`)** | **0.565** | 0.669 | **0.613** | **0.807** | **8.63** | **41.7** | **35.0 / 50.5 px** | 19.9 |
+
+### Polarity Split (Why Fixed-Threshold Classical Methods Collapse)
+
+| Subset | Watershed *(matched polarity)* | `yolo-v1` | `yolo-v2` | `yolo-v2` (`cont=0.85`) |
+| :--- | :---: | :---: | :---: | :---: |
+| **Dark-on-bright (`n=63`)** | F1 `0.438` (`101.5 ms`) | F1 `0.399` (`28.5 ms`) | F1 `0.649` (`18.8 ms`) | **F1 `0.655` (`19.8 ms`)** |
+| **Bright-on-dark (`n=36`)** | F1 `0.381` (`123.0 ms`) | F1 `0.245` (`26.8 ms`) | F1 `0.542` (`19.5 ms`) | **F1 `0.552` (`20.0 ms`)** |
+
+*Wrong-polarity classical settings drop near zero (`watershed (bright)` on dark images: F1 **`0.001`**; `watershed (dark)` on bright images: F1 **`0.041`**). `yolo-v2` handles both polarities with a single model, beating even polarity-matched Watershed by **+0.16 to +0.21 F1** in **~5–6× less latency**.*
+
+![EMPS Zero-Shot Benchmark](docs/assets/emps_benchmark.png)
+
+![EMPS Zero-Shot Visual Comparison](docs/assets/emps_zero_shot.jpg)
+
+> **Honest Limitation:** Across all engines, pooled predicted `D50` (`34.2–35.0 px`) underestimates the true EMPS median (`50.5 px`, `D50 Err ~42%`). Rough, agglomerated electron-microscopy particles tend to fragment or lose low-contrast rims without real EM fine-tuning — making in-domain fine-tuning (e.g., on EMPS `train.csv`) a natural next iteration.
+
+---
+
+## 5. Classical vs. Deep-Learning Baselines (Original `v1` Suite)
 
 **Speed & Count on `data/raw/overlapping_particles.png` (10-run avg, warm GPU)**
 
@@ -226,6 +259,7 @@ Generates a deterministic `640×480`, `120`-frame (`20 fps`) brightfield sequenc
 - `src/tracker.py` — `KalmanHungarianTracker` (Joseph form, area cost, `min_hits`) & `CentroidTracker`
 - `src/video_processor.py` — Live video/webcam pipeline with `v2`/`v1` selection, containment suppression, border exclusion & PSD HUD
 - `src/generate_demo_video.py` — Generates deterministic brightfield tracking demo video (`data/raw/tracking_demo.mp4`)
+- `src/eval_emps.py` — Zero-shot real electron microscopy benchmark on EMPS `test.csv` (overall + polarity breakdown + charts)
 - `src/dataset_builder.py` / `src/dataset_builder_v2.py` — Synthetic `v1` & domain-randomized `v2` generators
 - `src/train_yolo.py` — GPU fine-tuning script (supports custom `--data`, `--name`, `--out`, `--seed`)
 - `src/profile_pipeline.py` / `src/bench_postproc.py` / `src/export_and_benchmark.py` — Profiling, post-proc A/B, ONNX FP16/FP32 benchmarks
@@ -264,6 +298,7 @@ python -m src.ablation_v1_v2
 python -m src.profile_pipeline
 python -m src.bench_postproc
 python -m src.generate_demo_video
+python -m src.eval_emps --emps-dir ..\emps_dataset  # requires external clone of by256/emps
 python -m src.benchmark_tracker
 
 # Launch interactive dashboard
